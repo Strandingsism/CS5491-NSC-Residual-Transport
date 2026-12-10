@@ -32,19 +32,21 @@ def clusters(n_token=N_TOKEN, cutoffs=CUTOFFS):
 class AdaptiveEmbedding(nn.Module):
     """Adaptive input embedding (Baevski and Auli, 2019) in the Transformer-XL form.
 
-    div_val = 1: one table of width d_embed, projected to d_model unless d_embed == d_model.
+    div_val = 1: one table of width d_embed, projected to d_model unless d_embed == d_model
+    (or force_proj=True, which inserts a d_embed -> d_model projection even when equal).
     div_val > 1: cluster i has width d_embed // div_val**i and its own projection.
     Outputs are scaled by sqrt(d_model) as in Transformer-XL.
     """
 
-    def __init__(self, d_model, d_embed, div_val):
+    def __init__(self, d_model, d_embed, div_val, force_proj=False):
         super().__init__()
-        self.d_model, self.d_embed, self.div_val = d_model, d_embed, div_val
+        self.d_model, self.d_embed, self.div_val, self.force_proj = d_model, d_embed, div_val, force_proj
         self.ranges = clusters()
         if div_val == 1:
             self.tables = nn.ParameterList([nn.Parameter(torch.randn(N_TOKEN, d_embed) * INIT_STD)])
             self.projs = nn.ParameterList(
-                [nn.Parameter(torch.randn(d_model, d_embed) * PROJ_INIT_STD)] if d_embed != d_model else [])
+                [nn.Parameter(torch.randn(d_model, d_embed) * PROJ_INIT_STD)]
+                if (d_embed != d_model or force_proj) else [])
         else:
             widths = [d_embed // div_val ** i for i in range(len(self.ranges))]
             self.tables = nn.ParameterList([nn.Parameter(torch.randn(b - a, w) * INIT_STD)
@@ -68,28 +70,31 @@ class AdaptiveEmbedding(nn.Module):
 class AdaptiveLogSoftmax(nn.Module):
     """Adaptive softmax (Grave et al., 2017) tied to an AdaptiveEmbedding.
 
-    Output weights are the embedding tables. The head projection is untied (its own matrix); tail
-    projections are tied to the input projections. Returns per-token negative log-likelihood.
+    Output weights are the embedding tables. By default (archive convention), the head projection
+    is untied (its own matrix) and tail projections are tied to the input projections. Setting
+    tie_head_proj=True ties the head output projection to emb.projs[0] as well.
+    Returns per-token negative log-likelihood.
     """
 
-    def __init__(self, emb):
+    def __init__(self, emb, tie_head_proj=False):
         super().__init__()
-        self.emb = emb
+        self.emb, self.tie_head_proj = emb, tie_head_proj
         n_tail = len(emb.ranges) - 1
         self.cluster_weight = nn.Parameter(torch.zeros(n_tail, emb.tables[0].shape[1]))
         self.cluster_bias = nn.Parameter(torch.zeros(n_tail))
         self.biases = nn.ParameterList([nn.Parameter(torch.zeros(b - a)) for a, b in emb.ranges])
-        need_head_proj = emb.div_val > 1 or emb.d_embed != emb.d_model
+        need_head_proj = emb.div_val > 1 or emb.d_embed != emb.d_model or len(emb.projs) > 0
         self.head_proj = nn.Parameter(torch.randn(emb.d_model, emb.tables[0].shape[1]) * PROJ_INIT_STD) \
-            if need_head_proj else None
+            if (need_head_proj and not tie_head_proj) else None
 
     def _cluster(self, i):
         """Output weight, bias and projection (or None) of cluster i."""
         emb = self.emb
         a, b = emb.ranges[i]
+        head_p = (emb.projs[0] if len(emb.projs) else None) if self.tie_head_proj else self.head_proj
         if emb.div_val == 1:
-            return emb.tables[0][a:b], self.biases[i], self.head_proj
-        return emb.tables[i], self.biases[i], self.head_proj if i == 0 else emb.projs[i]
+            return emb.tables[0][a:b], self.biases[i], head_p
+        return emb.tables[i], self.biases[i], head_p if i == 0 else emb.projs[i]
 
     def forward(self, h, target):
         h, target = h.reshape(-1, h.shape[-1]), target.reshape(-1)
@@ -149,16 +154,21 @@ class RelAttention(nn.Module):
 
 
 class Block(nn.Module):
-    """Post-LN Transformer-XL block: h = LN(h + Attn(h)); h = LN(h + FFN(h))."""
+    """Transformer-XL block: Post-LN (archive default) or Pre-LN."""
 
-    def __init__(self, d_model, n_head, d_inner, dropout):
+    def __init__(self, d_model, n_head, d_inner, dropout, pre_lnorm=False):
         super().__init__()
+        self.pre_lnorm = pre_lnorm
         self.attn = RelAttention(d_model, n_head, dropout)
         self.ln1, self.ln2 = nn.LayerNorm(d_model), nn.LayerNorm(d_model)
         self.ff = nn.Sequential(nn.Linear(d_model, d_inner), nn.ReLU(), nn.Dropout(dropout),
                                 nn.Linear(d_inner, d_model), nn.Dropout(dropout))
 
     def forward(self, h, mem, pos, mask):
+        if self.pre_lnorm:
+            mem_n = None if mem is None else self.ln1(mem)
+            h = h + self.attn(self.ln1(h), mem_n, pos, mask)
+            return h + self.ff(self.ln2(h))
         h = self.ln1(h + self.attn(h, mem, pos, mask))
         return self.ln2(h + self.ff(h))
 
@@ -170,9 +180,12 @@ class TransformerXL(nn.Module):
         super().__init__()
         d = cfg['d_model']
         self.d_model, self.mem_len = d, cfg['mem_len']
-        self.emb = AdaptiveEmbedding(d, cfg['d_embed'], cfg['div_val'])
-        self.crit = AdaptiveLogSoftmax(self.emb)
-        self.blocks = nn.ModuleList(Block(d, h, f, dropout) for h, f in zip(cfg['n_head'], cfg['d_inner']))
+        self.pre_lnorm = bool(cfg.get('pre_lnorm', False))
+        self.emb = AdaptiveEmbedding(d, cfg['d_embed'], cfg['div_val'], force_proj=bool(cfg.get('force_proj', False)))
+        self.crit = AdaptiveLogSoftmax(self.emb, tie_head_proj=bool(cfg.get('tie_head_proj', False)))
+        self.blocks = nn.ModuleList(
+            Block(d, h, f, dropout, pre_lnorm=self.pre_lnorm) for h, f in zip(cfg['n_head'], cfg['d_inner']))
+        self.ln_f = nn.LayerNorm(d) if self.pre_lnorm else None
         self.drop = nn.Dropout(dropout)
         inv = 1.0 / (10000 ** (torch.arange(0, d, 2.0) / d))
         self.register_buffer('inv_freq', inv, persistent=False)
@@ -197,6 +210,8 @@ class TransformerXL(nn.Module):
             mem = None if mems is None else mems[i]
             new.append((torch.cat([mem, h], 1) if mem is not None else h)[:, -self.mem_len:].detach())
             h = blk(h, mem, pos, mask)
+        if self.ln_f is not None:
+            h = self.ln_f(h)
         return self.crit(self.drop(h), y), new
 
     def param_counts(self):

@@ -19,9 +19,19 @@ import time
 import numpy as np
 import torch
 
-from txl import TransformerXL
+from txl import TransformerXL, clusters
 
 HERE = Path(__file__).resolve().parent
+
+
+def parse_layer_list(spec, n_layer, name):
+    """Parse either a single positive int or a comma-separated list of length n_layer."""
+    parts = [int(x) for x in str(spec).split(',')]
+    if len(parts) == 1:
+        parts = parts * n_layer
+    if len(parts) != n_layer or any(x <= 0 for x in parts):
+        raise ValueError(f'{name} must be a positive int or {n_layer} positive ints: {spec}')
+    return parts
 
 
 def streams(ids, bsz):
@@ -32,9 +42,12 @@ def streams(ids, bsz):
 
 @torch.no_grad()
 def evaluate(model, data, tgt_len, max_tokens=None):
-    """Mean NLL (nats/token) over the stream, with memory carried between segments."""
+    """Mean NLL (nats/token) overall and per adaptive cluster, with memory carried between segments."""
     model.eval()
+    ranges = clusters()
     mems, total, count = None, 0.0, 0
+    c_tot = [0.0] * len(ranges)
+    c_cnt = [0] * len(ranges)
     end = data.shape[1] - 1 if max_tokens is None else min(data.shape[1] - 1, max_tokens // data.shape[0])
     for i in range(0, end, tgt_len):
         x = data[:, i:min(i + tgt_len, end)].cuda()
@@ -43,8 +56,16 @@ def evaluate(model, data, tgt_len, max_tokens=None):
             nll, mems = model(x, y, mems)
         total += nll.sum().item()
         count += nll.numel()
+        yt = y.reshape(-1)
+        for ci, (a, b) in enumerate(ranges):
+            m = (yt >= a) & (yt < b)
+            if m.any():
+                c_tot[ci] += nll[m].sum().item()
+                c_cnt[ci] += int(m.sum().item())
     model.train()
-    return total / count
+    c_out = [{'range': [a, b], 'count': c_cnt[ci], 'nll': (c_tot[ci] / c_cnt[ci]) if c_cnt[ci] else None}
+             for ci, (a, b) in enumerate(ranges)]
+    return total / count, c_out
 
 
 def main():
@@ -52,10 +73,13 @@ def main():
     p.add_argument('--name', required=True)
     p.add_argument('--d_model', type=int, required=True)
     p.add_argument('--n_layer', type=int, required=True)
-    p.add_argument('--n_head', type=int, required=True, help='heads per layer (uniform)')
-    p.add_argument('--d_inner', type=int, required=True, help='FFN width per layer (uniform)')
+    p.add_argument('--n_head', required=True, help='heads per layer (int or comma-separated list)')
+    p.add_argument('--d_inner', required=True, help='FFN width per layer (int or comma-separated list)')
     p.add_argument('--d_embed', type=int, required=True)
     p.add_argument('--div_val', type=int, default=1)
+    p.add_argument('--pre_lnorm', action='store_true', help='use Pre-LN blocks + final LN (default: Post-LN)')
+    p.add_argument('--tie_head_proj', action='store_true', help='tie adaptive softmax head projection to input proj')
+    p.add_argument('--force_proj', action='store_true', help='insert input/output projection even when d_embed==d_model')
     p.add_argument('--tokens', type=float, required=True, help='training tokens')
     p.add_argument('--batch', type=int, default=32, help='parallel streams')
     p.add_argument('--tgt_len', type=int, default=192)
@@ -68,8 +92,11 @@ def main():
     torch.manual_seed(a.seed)
     np.random.seed(a.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
-    cfg = {'d_model': a.d_model, 'n_head': [a.n_head] * a.n_layer, 'd_inner': [a.d_inner] * a.n_layer,
-           'd_embed': a.d_embed, 'div_val': a.div_val, 'mem_len': a.tgt_len}
+    n_head = parse_layer_list(a.n_head, a.n_layer, 'n_head')
+    d_inner = parse_layer_list(a.d_inner, a.n_layer, 'd_inner')
+    cfg = {'d_model': a.d_model, 'n_head': n_head, 'd_inner': d_inner,
+           'd_embed': a.d_embed, 'div_val': a.div_val, 'mem_len': a.tgt_len,
+           'pre_lnorm': a.pre_lnorm, 'tie_head_proj': a.tie_head_proj, 'force_proj': a.force_proj}
     model = TransformerXL(cfg).cuda()
     counts = model.param_counts()
     train = streams(np.load(HERE / 'data' / 'train.npy', mmap_mode='r'), a.batch)
@@ -105,10 +132,11 @@ def main():
     torch.cuda.synchronize()
     train_s = time.perf_counter() - t0
     t1 = time.perf_counter()
-    v = evaluate(model, valid, a.tgt_len, None if a.eval_tokens is None else int(a.eval_tokens))
+    v, v_clusters = evaluate(model, valid, a.tgt_len, None if a.eval_tokens is None else int(a.eval_tokens))
     out = {'name': a.name, 'config': cfg, 'args': vars(a), 'params': counts, 'steps': steps,
            'train_seconds': train_s, 'eval_seconds': time.perf_counter() - t1, 'valid_nll': v,
-           'valid_ppl': math.exp(v), 'peak_mem_gb': torch.cuda.max_memory_allocated() / 1e9, 'log': log}
+           'valid_ppl': math.exp(v), 'valid_clusters': v_clusters,
+           'peak_mem_gb': torch.cuda.max_memory_allocated() / 1e9, 'log': log}
     print(f'  valid ppl {math.exp(v):.2f}  train {train_s:.0f}s  peak {out["peak_mem_gb"]:.1f} GB')
     (HERE / 'runs').mkdir(exist_ok=True)
     (HERE / 'runs' / f'{a.name}.json').write_text(json.dumps(out, indent=1) + '\n', encoding='utf-8')
