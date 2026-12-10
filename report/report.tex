@@ -15,9 +15,9 @@
 \hypersetup{pdftitle={Where Should Capacity Count? Residual Transport and the Embedding Path in Neural Spectral Capacity},
   pdfsubject={CS5491 Project Report}}
 \setlength{\parindent}{0pt}
-\setlength{\parskip}{3pt}
-\setlength{\textfloatsep}{6pt}
-\setlength{\floatsep}{6pt}
+\setlength{\parskip}{2.5pt}
+\setlength{\textfloatsep}{5pt}
+\setlength{\floatsep}{5pt}
 \setlength{\abovedisplayskip}{2pt}
 \setlength{\belowdisplayskip}{2pt}
 \setlength{\tabcolsep}{4pt}
@@ -38,36 +38,36 @@ CS5491 Artificial Intelligence --- Project Report\\
 \end{center}
 
 \section{Problem and motivation}
-Neural Spectral Capacity (NSC)~[1] scores an architecture from its specification alone, $S_0=\sum_l[3H_l\psimp(d,d/H_l)+\psimp(d,d)+2\psimp(d,f_l)]$, where $\psimp(m,n,\sigma)$ is the Marchenko--Pastur estimate of $\ln\det(I+W^\top W)$ at $\sigma=0.02$. Two choices in this sum ignore the computational graph: every layer counts equally, and the tied adaptive embedding, through which every token enters and leaves the network, is not counted at all. We study both on the course panel of 200 archived LiteTransformerSearch~[2] decoders (100 development, 100 final), all Post-LN with Transformer-XL memory and adaptive embeddings. \emph{Study~1} asks whether residual structure determines how much each layer should count; it derives per-sublayer transport weights and finds that Post-LN makes them nearly uniform (a negative result). \emph{Study~2} uses that finding to score the embedding path, which NSC misses; it improves ranking on held-out architectures. \emph{Study~3} tests Study~2's mechanism by training new models in which only the embedding varies: the embedding's effect is confirmed, but the rank-saturation form of the term is not. Study~1 carries out the plan of our proposal; Study~2 goes beyond it and arose from analysing the development data after Study~1's negative result. NSC and the evaluator come from the course starter.
+Neural Spectral Capacity (NSC)~[1] scores an architecture from its specification alone, $S_0=\sum_l[3H_l\psimp(d,d/H_l)+\psimp(d,d)+2\psimp(d,f_l)]$, where $\psimp(m,n,\sigma)$ is the Marchenko--Pastur estimate of $\ln\det(I+W^\top W)$ at $\sigma=0.02$. Two choices ignore the computational graph: every layer counts equally, and the tied adaptive embedding is omitted. We study both on 200 archived LiteTransformerSearch~[2] decoders (100 development, 100 final; all Post-LN with Transformer-XL memory and adaptive embeddings) plus 83 newly trained controlled models. \emph{Study~1} derives residual transport weights: Post-LN makes them nearly uniform (negative archive result), while Pre-LN breaks layer symmetry. \emph{Study~2} uses Post-LN scale invariance to score the embedding path, improving held-out ranking. \emph{Study~3} trains 47 models varying only the embedding: wider embeddings help, but rank saturation and \texttt{div} credit fail at $2\times10^7$ tokens. \emph{Study~4} runs 36 pre-registered follow-ups: Panel~D confirms Study~1's normalization-dependent reordering prediction, and Panel~E resolves Study~3's failures via projection tying, longer training and per-cluster loss. Study~1 executes our proposal; Studies~2--4 follow up its findings. NSC and the evaluator come from the course starter.
 
-\textbf{Protocol and disclosure.} All design choices used development labels only. Study~1 was frozen (git tag \texttt{v2-frozen}) and evaluated once on the final split. Study~2 was proposed afterwards from development data, frozen with a pre-registered analysis plan (tag \texttt{v3-frozen}), and evaluated once on the same final split. The final split was therefore used twice; Study~2 used no information from it. Study~3 was pre-registered before any training run and uses only newly trained models.
+\textbf{Protocol.} All design choices used development labels only. Study~1 (\texttt{v2-frozen}) and Study~2 (\texttt{v3-frozen}, proposed later from development data) were each evaluated once on the final split, which was thus used twice and will not be used again. Studies~3--4 were pre-registered before training on new models only.
 
 \section{Study 1: residual transport weights}
 \textbf{Method.} With $u_s$ the output of residual branch $s$ (attention or FFN), $y$ the network output and $\delta$ an i.i.d.\ unit perturbation, we weight each sublayer by $T_s=\frac{1}{nd}\mathbb E\|(\partial y/\partial u_s)\delta\|^2$ at initialization, giving $S=\sum_sT_s\Psi_s$ with $\Psi_s$ the sublayer's NSC terms; $T_s\equiv1$ recovers NSC. We derive $T_s$ from the specification with a mean-field recursion over per-token energy and pairwise token correlation, for Post-LN, Pre-LN and no normalization. The model assumes $\mathcal N(0,\sigma^2)$ weights, uniform causal attention at small initialization, memory detached in the backward pass~[9] and ReLU arc-cosine kernels~[8], building on residual Jacobian products~[3] and DeepNet's Post-LN analysis~[4].
 
-\textbf{Why Post-LN nearly cancels.} Each later sublayer multiplies the transported energy by $(1+g_t)/(1+m_t)$: its Jacobian gain over the forward gain that its LayerNorm divides out. For FFN $g_t=m_t$ exactly; for attention $g_t$ is slightly smaller because correlated tokens~[6,7] and memory add forward energy that a perturbation does not see. Hence $T_s\approx(1-2/d)/(1+m_s)$, nearly position-independent, with only a weak late-layer tilt consistent with~[4,5]. Without the division (Pre-LN, none), early layers dominate, opposite to the starter's $l/L$ example.
+\textbf{Why Post-LN nearly cancels.} Each later sublayer multiplies the transported energy by $(1+g_t)/(1+m_t)$: its Jacobian gain over the forward gain that its LayerNorm divides out. For FFN $g_t=m_t$ exactly; for attention $g_t$ is slightly smaller because correlated tokens~[6,7] and memory add forward energy that a perturbation does not see. Hence $T_s\approx(1-2/d)/(1+m_s)$, nearly position-independent, with only a weak late-layer tilt consistent with~[4,5]. Without the division (Pre-LN, none), $T_s$ decays with depth; in $S=\sum_sT_s\Psi_s$, placing wide FFNs early inflates forward energy $E_t$ and lowers later $1/E_t$ weights, so Pre-LN scores back-heavy FFN profiles above front-heavy ones.
 
 \textbf{Validation and result.} On random residual networks with softmax attention and memory (28 development specifications, 10 seeds, $n=\text{mem}=192$), the prediction has 0.81\% RMS error for Post-LN (Fig.~\ref{fig:fig1}a). On the panel, Post-LN weights lie in 0.84--1.00, and the weighted score is indistinguishable from NSC: final Spearman $\rho$ 0.9667 versus 0.9659, with identical selection (Table~\ref{tab:rank}). The lasting finding is mechanistic: \emph{under Post-LN, a branch's overall scale is divided out}, so equal summation across residual layers is the first-order correct aggregation.
 
 \begin{figure}[t]
-\centering\includegraphics[width=\linewidth]{figure1.pdf}
-\caption{(a) Study~1: predicted $T_s$ (lines) and Monte Carlo measurements ($\pm2$ s.e.); Post-LN is nearly flat. (b) Study~2: development residual of log PPL after a within-width fit on log NSC, by embedding width. The benefit of a wider embedding stops near $d_{\mathrm{embed}}=d$ (dotted lines).}
+\centering\includegraphics[width=0.86\linewidth]{figure1.pdf}
+\caption{(a) Study~1: predicted $T_s$ (lines) and Monte Carlo ($\pm2$ s.e.); Post-LN is nearly flat. (b) Study~2: development log-PPL residual after within-width log-NSC fit, by $d_{\mathrm{embed}}$; gains stop near $d_{\mathrm{embed}}=d$ (dotted).}
 \label{fig:fig1}
 \end{figure}
 
 \section{Study 2: capacity of the embedding path}
 \textbf{Evidence from data (development only).} Within each width, the residual of log PPL after log projection parameters correlates strongly with the embedding width $d_{\mathrm{embed}}$ (Spearman $-0.01$, $-0.66$, $-0.72$, $-0.87$ for $d=64$ to 512). $d_{\mathrm{embed}}\in\{128,256,512\}$ is assigned independently of the layer configuration (within-width Spearman with projection parameters between $-0.12$ and $0.01$), which makes this a natural experiment. NSC ignores the embedding; total parameter count includes it but counts the $\sim$50k-row tables entry by entry, which ranks models poorly ($\rho=0.73$).
 
-\textbf{Mechanism.} In the adaptive embedding~[10], each token reaches the residual stream through its cluster's table $E$ ($v$ tokens $\times$ $w$ columns, $w=d_{\mathrm{embed}}/\text{div}^i$) and a $w\times d$ projection $P$; the tied softmax reuses the same tables. The path $EP$ has rank at most $\min(w,d)$, so a table wider than $d$ should stop helping. Fig.~\ref{fig:fig1}b shows this saturation: at $d=64$ every table is wider than $d$ and width has no effect; at $d=128$ the gain stops after 256 (tail clusters $256/\text{div}^i$ still fit); at $d=512$ it continues to 512. To score the path we use Study~1's result that Post-LN removes $P$'s overall scale, and take $P$ variance-preserving, $\mathcal N(0,1/w)$. Since $v\gg w$ ($w/v\le0.05$), $E^\top E\approx\sigma^2vI$, so $EP$ has the spectrum of a $w\times d$ matrix with entries $\mathcal N(0,\sigma^2v/w)$:
+\textbf{Mechanism.} In adaptive embeddings~[10], each token passes its cluster's table $E$ ($v\times w$, $w=d_{\mathrm{embed}}/\text{div}^i$) and a $w\times d$ projection $P$; tied softmax reuses $E$. Since $\operatorname{rank}(EP)\le\min(w,d)$, tables wider than $d$ should saturate, matching Fig.~\ref{fig:fig1}b ($d=64$ is flat; $d=128$ stops after 256 as tail clusters still fit; $d=512$ keeps rising). Using Study~1's Post-LN scale invariance, we take $P\sim\mathcal N(0,1/w)$. As $v\gg w$ ($w/v\le0.05$), $E^\top E\approx\sigma^2vI$, so $EP$ has the spectrum of a $w\times d$ matrix with entries $\mathcal N(0,\sigma^2v/w)$:
 \begin{equation*}
 S_{\text{v3}}=S_0+\textstyle\sum_{\text{tables}}\psimp\bigl(w,\,d,\,\sigma\sqrt{v/w}\bigr),
 \end{equation*}
-counting each tied table once (a $\text{div}=1$ table with $d_{\mathrm{embed}}=d$ has no projection and contributes $\psimp(v,d,\sigma)$). The ablation removes the embedding term, which recovers NSC exactly. Table shapes reproduce the archive's embedding parameter counts exactly for all 200 models. The formula matches Monte Carlo spectra of $EP$ within 0.4\% RMS over all 60 table shapes in the panel, whereas the literal product at $\sigma=0.02$ is negligible: the score relies on scale invariance, not on raw initial spectra. In a controlled pair with identical layers ($d=256$, $L=6$), NSC ties at 1610.9 for $d_{\mathrm{embed}}=128/256/512$, while $S_{\text{v3}}$ gives 2050.5, 2391.0 and 2323.9: it saturates at $d_{\mathrm{embed}}=d$, where a table without projection scores slightly higher.
+counting each tied table once (a $\text{div}=1$ table with $d_{\mathrm{embed}}=d$ has no projection and contributes $\psimp(v,d,\sigma)$). Removing this term recovers NSC exactly. Table shapes match the archive's embedding parameter counts exactly across all 200 models, and the formula matches Monte Carlo spectra of $EP$ within 0.4\% RMS over all 60 panel shapes (raw $\sigma=0.02$ products are negligible, so scale invariance is essential). On a fixed-layer triple ($d=256$, $L=6$, $d_{\mathrm{embed}}=128/256/512$), NSC ties at 1610.9, whereas $S_{\text{v3}}$ gives 2050.5, 2391.0 and 2323.9.
 
 \section{Results on development and held-out final architectures}
 \begin{table}[t]
-\centering
-\caption{Spearman $\rho$ with negative PPL; final Kendall $\tau_b$, size-controlled $\tau_b$ (same $d$, total parameters within 10\%; 185 overlapping pairs) and within-width $\rho$. No method below has score ties.}
+\centering\small
+\caption{Spearman $\rho$ with negative PPL; final Kendall $\tau_b$, size-controlled $\tau_b$ (same $d$, total params within 10\%; 185 overlapping pairs) and within-width $\rho$. No method below has score ties.}
 \label{tab:rank}
 \begin{tabular}{lcccccc}
 \toprule
@@ -87,8 +87,8 @@ Total params & 0.728 & 0.742 & 0.590 & 0.276 & .177/.387/.889 & 0.834 \\
 \end{table}
 
 \begin{table}[t]
-\centering
-\caption{Final-split selection: mean regret in PPL (best of top-$k$ minus best feasible) over 200 tie-break or random trials. Pool sizes 25/57/79/96.}
+\centering\small
+\caption{Final-split selection: mean regret in PPL (best of top-$k$ minus best feasible, 200 trials; pool sizes 25/57/79/96).}
 \label{tab:sel}
 \begin{tabular}{lcccccccc}
 \toprule
@@ -102,16 +102,14 @@ Random & 12.18 & 3.97 & 15.36 & 6.29 & 15.53 & 5.93 & 15.36 & 5.85 \\
 \end{tabular}
 \end{table}
 
-\textbf{Ranking.} The pre-registered hypothesis was that $\rho(\text{v3})>\rho(\text{NSC})$ on the final split with a bootstrap 95\% interval (architectures resampled 5000 times) above zero. It holds: $\Delta\rho=+0.015$ [+0.006, +0.028], replicating the development gain of +0.014 [+0.006, +0.026] (Table~\ref{tab:rank}). The largest gain is within $d=512$ (+0.090), where NSC is weakest and the embedding is the smallest stage relative to the layers. Size-controlled $\tau_b$ rises from 0.330 to 0.373. Removing the bottleneck (adding the full embedding capacity) lowers development $\rho$ to 0.924, so on the archive the gain comes from the rank-limited path, not from counting embeddings as such (but see Section~5). We predicted that v3 would rank $d=64$ models worse than NSC, as it did on development; on final it ranks them better (0.940 vs 0.919), so this prediction failed and the development weakness may have been noise.
+\textbf{Ranking and selection.} The pre-registered hypothesis $\rho(\text{v3})>\rho(\text{NSC})$ with bootstrap 95\% CI (5000 architecture resamples) above zero holds on final: $\Delta\rho=+0.015$ [+0.006, +0.028], replicating dev (+0.014 [+0.006, +0.026]; Table~\ref{tab:rank}). Gains peak in $d=512$ (+0.090), where NSC is weakest, and size-controlled $\tau_b$ rises from 0.330 to 0.373. Removing the bottleneck drops dev $\rho$ to 0.924, so on the archive the rank-limited path drives the gain. Contrary to our dev-based prediction, v3 also beats NSC at $d=64$ on final (0.940 vs 0.919). Budgeted top-$k$ selection is identical for v3 and NSC in all eight cells (Table~\ref{tab:sel}): selection follows size caps, whereas v3 reorders similar-sized models.
 
-\textbf{Selection.} Budgeted top-$k$ selection is identical for v3 and NSC in all eight cells (Table~\ref{tab:sel}): within a parameter cap, the best models are the largest ones, and v3 changes the order among models of similar size rather than across sizes.
-
-\section{Study 3: controlled training test of the embedding term}
-\textbf{Design.} Archive evidence is observational, so we trained our own models with a fixed decoder and only the embedding varied. The models are Transformer-XL with relative attention and memory, Post-LN, and tied adaptive embedding and softmax (archive cutoffs), trained with GPT-2 BPE on WikiText-103 (Adam, lr $10^{-3}$, cosine schedule, bf16, $2\times10^7$ tokens). Panel A uses $d=256$, $L=8$, $f=1024$ and $d_{\mathrm{embed}}\in\{64,128,256,512\}\times\text{div}\in\{1,2,4\}$; panel B uses $d=512$, $f=2048$ and $d_{\mathrm{embed}}\in\{128,256,512\}$, div 1. Each configuration has 3 seeds. Two further runs repeat $d_{\mathrm{embed}}=64/256$ with $6\times10^7$ tokens. The hypotheses, configurations and analysis were pre-registered; the outcome is validation log PPL. The 47 runs took 6.3 GPU-hours on one RTX 4080 SUPER. NSC is identical (2151.1) for all of panel A, so it cannot rank these models.
+\section{Controlled training studies (Studies 3 and 4)}
+\textbf{Study 3: embedding panel (47 runs).} We trained Transformer-XL models (relative attention, memory, Post-LN, tied adaptive embedding/softmax, archive cutoffs) on WikiText-103 (GPT-2 BPE, Adam, lr $10^{-3}$, cosine, bf16, $2\times10^7$ tokens; 6.3 GPU-h on RTX 4080 SUPER). Panel~A fixes $d=256$, $L=8$, $f=1024$ (NSC $=2151.1$ for all 12 configs) across $d_{\mathrm{embed}}\in\{64,128,256,512\}\times\text{div}\in\{1,2,4\}$ (3 seeds); Panel~B fixes $d=512$, $f=2048$ with $d_{\mathrm{embed}}\in\{128,256,512\}$, div~1 (3 seeds); Panel~C repeats $d_{\mathrm{embed}}=64/256$ at $6\times10^7$ tokens (seed~0). Pooled seed SD of log PPL is 0.0150. In Panel~A (Table~\ref{tab:ctl}), H1 holds: $\rho(\text{v3})=0.825$ (permutation $p=0.001$; total params $\rho=0.993$). H4 holds in Panel~B (PPL 98.1, 75.9, 63.5), and the 64-vs-256 gap keeps 95\% of its size at $6\times10^7$ tokens. Yet at $2\times10^7$ tokens both structural predictions fail: H2 (saturation at $d_{\mathrm{embed}}=d$) fails as 512 beats 256 by 0.066 log PPL ($\approx$10 s.e.), and H3 (div~2 better than div~1) fails in the opposite direction at all widths ($+0.04$ to $+0.08$, $>5$ s.e.).
 
 \begin{table}[t]
-\centering
-\caption{Controlled panel A ($d=256$): validation PPL (mean of 3 seeds; s.e.\ of log PPL $\le0.008$) and v3's embedding term $E=S_{\text{v3}}-S_0$.}
+\centering\small
+\caption{Study 3 Panel A ($d=256$, $2\times10^7$ tok): valid PPL (3-seed mean; s.e.\ $\le0.008$) and $E=S_{\text{v3}}-S_0$.}
 \label{tab:ctl}
 \begin{tabular}{lcccccc}
 \toprule
@@ -127,20 +125,51 @@ $d_{\mathrm{embed}}$ & div 1 & div 2 & div 4 & div 1 & div 2 & div 4 \\
 \end{tabular}
 \end{table}
 
-\textbf{Results} (Table~\ref{tab:ctl}). The pooled seed SD of log PPL is 0.015. H1, ranking of panel A, holds: $\rho(\text{v3})=0.825$ (permutation $p=0.001$), although total parameters rank better ($\rho=0.993$). H2, saturation at $d_{\mathrm{embed}}=d$, fails: 512 beats 256 by 0.066 in log PPL ($\approx$10 s.e.). H3, div 2 better than div 1, fails in the opposite direction at all four widths (+0.04 to +0.08, each $>5$ s.e.). H4 holds: in panel B, PPL falls monotonically (98.1, 75.9, 63.5). At three times the training tokens the 64-versus-256 gap keeps 95\% of its size, so the effect is not an artefact of short training.
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{2.8pt}
+\caption{Study 4 ($d=256$, $L=8$, RTX 5070 Ti; 3-seed mean $\pm$ s.e., pooled seed SD $=0.0148$; $6\times10^7$ is seed~0).}
+\label{tab:s4}
+\begin{tabular}{lcccc}
+\toprule
+\multicolumn{5}{c}{Panel D: Norm $\times$ FFN ($2\times10^7$ tok)} \\
+\cmidrule(lr){1-5}
+Config & log PPL & PPL & NSC & v2 \\
+\midrule
+Post unif & $4.343\pm.008$ & \textbf{77.0} & 2151 & 2104 \\
+Post back & $4.354\pm.010$ & 77.8 & 2060 & 2003 \\
+Post front & $4.369\pm.009$ & 79.0 & 2060 & 2000 \\
+Pre unif & $4.398\pm.012$ & 81.3 & 2151 & 1964 \\
+Pre back & $4.389\pm.001$ & \textbf{80.6} & 2060 & 1902 \\
+Pre front & $4.430\pm.009$ & 84.0 & 2060 & 1852 \\
+\bottomrule
+\end{tabular}\hfill
+\begin{tabular}{lccc}
+\toprule
+\multicolumn{4}{c}{Panel E: Embedding dissection (Post-LN)} \\
+\cmidrule(lr){1-4}
+Config (div / proj) & 2e7 & 6e7 & c0 \% \\
+\midrule
+e256 direct (div 1) & 77.0 & \textbf{44.7} & base \\
+e256 decoup. (256$^2$) & 81.7 & --- & 94.5\% \\
+e512 tied (rank 256) & 85.8 & 49.7 & 93.1\% \\
+e512 untied (arch.) & \textbf{74.3} & 45.7 & 58.9\% \\
+e256 div 2 (15.4M) & 85.4 & --- & 73.2\% \\
+e256 div 4 (13.6M) & 89.1 & --- & 63.4\% \\
+\bottomrule
+\end{tabular}
+\end{table}
 
-\textbf{Interpretation.} With the layers fixed, a larger embedding consistently helps. NSC cannot see this; v3 gets the direction right. Both structural predictions of the $\psimp$ path term, rank saturation and credit for div, are refuted, and here the embedding's parameter count predicts better. The frozen archive gain of Study~2 stands, but its explanation narrows: the controlled evidence supports counting the embedding path, not the specific rank-bottleneck form, and the saturation in Fig.~\ref{fig:fig1}b may reflect the LTS search space or full-length training. Limits: one dataset and model family, at most about half an epoch of training, and only three configurations in panel B.
+\textbf{Study 4: pre-registered mechanistic follow-ups (36 runs, Table~\ref{tab:s4}).}
+\emph{Panel~D (18 runs)} tests Study~1's normalization prediction and NSC's uniform-FFN theorem (App.~D.4 of~[1]) at identical projection parameters ($d=256$, $L=8$, $d_{\mathrm{embed}}=256$, div~1, $\sum f_l=8192$): \texttt{unif} ($1024^8$), \texttt{front} ($1792^4,256^4$) and \texttt{back} ($256^4,1792^4$) under Post-LN and Pre-LN (with final LN). Both Study~1 hypotheses hold: Post-LN is near-symmetric (\texttt{back}$-$\texttt{front} $=-0.015\pm0.013$, $z=-1.20$), whereas Pre-LN breaks symmetry strongly in $S_{\text{v2,pre}}$'s exact predicted direction (\texttt{back} beats \texttt{front} by $-0.041\pm0.009$, $z=-4.36$; $2.66\times$ larger than Post-LN). NSC's uniform-FFN optimality fails in Pre-LN, where \texttt{back} (80.6) edges out \texttt{unif} (81.3).
+
+\emph{Panel~E (18 runs)} resolves both Study~3 puzzles on identical hardware (sharing \texttt{Post unif} as \texttt{e256 direct}). First, archive \texttt{e512} leaves input and output head projections \emph{untied}, decoupling input and output subspaces. Tying them (\texttt{e512 tied}, strict rank-256 bottleneck, $+13$M params) never beats \texttt{e256 direct}: it is worse at both $2\times10^7$ (85.8 vs 77.0, $+0.109\pm0.018$, $z=+5.91$) and $6\times10^7$ tokens (49.7 vs 44.7). Untying them (\texttt{e512 untied}) saves $-0.145\pm0.017$ ($z=-8.58$) at $2\times10^7$, explaining Study~3's short-training lead (74.3 vs 77.0); at $6\times10^7$ tokens, that lead vanishes and reverses (45.7 vs 44.7, $+0.021$, worse in all three clusters), reconciling Study~3 with Fig.~\ref{fig:fig1}b's saturation and v3's ordering ($E(256)>E(512)$). Second, inserting $256\times256$ projections at fixed width (\texttt{e256 decoup.}, $\sigma_{\mathrm{proj}}=0.01$) degrades PPL to 81.7 ($+0.059\pm0.009$, 94.5\% in head cluster c0, 92\% of tokens). Per-cluster NLL shows 73.2\% of \texttt{div=2}'s loss ($+0.103$) and 63.4\% of \texttt{div=4}'s ($+0.146$) lie in c0 (width still 256): \texttt{div} fails mainly ($\sim$57\%) from the projection optimization tax, with tail compression ($\sim$27\%) secondary.
 
 \section{Discussion and limitations}
-\textbf{What the scores learn beyond size.} NSC is nearly rank-identical to projection parameters (development Spearman 0.9997); Study~1 shows that residual transport cannot change this under Post-LN. Study~2 adds information that size counts miss: the capacity of a serial stage that every token passes, limited by its rank.
+\textbf{What the scores learn beyond size.} At $\sigma=0.02$, NSC sits in the linear small-signal regime ($M\sigma^2\ll1$) and is nearly rank-identical to projection parameters (dev $\rho=0.9997$). Study~1 and Panel~D show equal summation holds to first order under Post-LN but fails under Pre-LN. Studies~2--4 show counting embeddings captures variance missed by NSC, while exposing horizon and projection-factorization effects beyond initial spectra.
 
-\textbf{Aggregation.} We also tested a series rule, $1/S=1/S_0+2/E$, motivated by the embedding being in series with the residual stack. Pre-registered as likely to fail, it did (development $\rho$ 0.930): $\psimp$ sums measure stored capacity, not per-token throughput, so they cannot enter a bottleneck rule directly. Within residual layers summation is supported; across serial stages the right composition remains open, which bears on NSC's sum-versus-product question.
+\textbf{Aggregation.} A pre-registered series rule, $1/S=1/S_0+2/E$, failed as predicted (dev $\rho=0.930$): $\psimp$ sums measure stored capacity, not per-token throughput. Post-LN residual summation is supported; composing serial stages remains open, bearing on NSC's sum-versus-product question.
 
-\textbf{Limitations.} Before freezing v3 we examined several embedding variants on development labels (uncapped, rank-capped, Zipf-weighted, two fitted log forms, two series forms); the chosen formula was fixed from label-free checks before its own development evaluation. The final split was used twice. Capacities describe initialization, not training; the reference model omits relative position attention, dropout and attention non-uniformity. The archive has one outcome per architecture and no seeds, so the reported variability covers architecture resampling and tie-breaking only.
-
-The controlled study tests mechanisms on new models and does not touch the archive's final split, which will not be used again.
-
-\textbf{Reproducibility and LLM use.} The repository README lists the environment and every command. Methods are frozen at tags \texttt{v2-frozen} and \texttt{v3-frozen}; the controlled study (directory \texttt{controlled/}) records its pre-registration, every run and its analysis. Scoring 100 architectures takes about 0.1\,s on an Intel Core Ultra 9 290HX (standard library). Claude (Anthropic) and ChatGPT/Codex (OpenAI) assisted with literature reading, code and drafting. All numbers come from the repository's scripts, and the team is responsible for the content.
+\textbf{Limitations and reproducibility.} Before freezing v3 we checked several embedding variants on dev labels; the final formula was fixed from label-free checks before its dev evaluation. The final split was used twice. Capacities describe initialization, omitting relative attention, dropout and non-uniform attention. The archive lacks seeds; controlled studies cover one dataset/family, and $6\times10^7$-token runs use seed~0. Tags \texttt{v2-frozen}/\texttt{v3-frozen}, root README and \texttt{controlled/} (83 runs) reproduce all results ($\sim$0.1\,s/100 models on CPU). Claude (Anthropic) and ChatGPT/Codex (OpenAI) assisted with literature, code and drafting; all numbers come from repository scripts and the team is responsible for the content.
 
 \newpage
 \textbf{References}

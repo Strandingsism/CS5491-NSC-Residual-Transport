@@ -36,13 +36,25 @@ on WikiText-103 with GPT-2 BPE, keeping the decoder fixed within each panel and 
 `div_val`. The configurations, hypotheses and analysis were pre-registered.
 - Larger embeddings improve validation perplexity. In panel A, v3 ranks configurations with rho 0.825
   (one-sided permutation p = 0.001), while total parameter count reaches rho 0.993.
-- Two structural predictions fail: the improvement continues beyond `d_embed = d_model`, and
+- At `2e7` tokens, two structural predictions fail: `d_embed = 512` beats `256`, and
   `div_val = 2` gives worse perplexity than `div_val = 1` at every tested embedding width.
-- The embedding effect persists at three times the training budget (log-PPL gap ratio 0.95).
-  These results support including embeddings in the score, while limiting the proposed spectral
-  mechanism's interpretation. The test covers one dataset and model family with short training.
+- The 64-vs-256 embedding effect persists at three times the training budget (log-PPL gap ratio 0.95).
 
-Report: [`report/report.pdf`](report/report.pdf) (source `report/report.tex`), including all three studies.
+**Study 4: pre-registered mechanistic follow-ups (Panels D and E, 36 runs).** Two controlled panels on the
+same WikiText-103 setup test Study 1's normalization prediction and resolve Study 3's two failures.
+- **Panel D (normalization x FFN reordering, 18 runs):** At identical projection parameters (`d=256`, `L=8`,
+  `sum(d_inner)=8192`), Post-LN is near-symmetric (`back` 77.8 vs `front` 79.0; z = -1.20), whereas Pre-LN
+  breaks symmetry strongly in the exact direction predicted by Study 1's `v2_pre` (`back` 80.6 beats `front`
+  84.0 by -0.041 log PPL, z = -4.36; 2.66x larger asymmetry than Post-LN), while challenging NSC's uniform-FFN
+  optimality in Pre-LN (`unif` 81.3).
+- **Panel E (embedding dissection, 18 runs):** Tying the head projection at `d_embed = 512` (strict shared
+  rank-256 bottleneck, +13M params) never beats `d_embed = 256` (85.8 vs 77.0 at `2e7`; 49.7 vs 44.7 at `6e7`).
+  Untying it saves -0.145 log PPL (z = -8.58) at `2e7`, driving Study 3's short-training lead (74.3 vs 77.0);
+  at `6e7` tokens that lead reverses (45.7 vs 44.7), reconciling Study 3 with Study 2's archive saturation.
+  Per-cluster NLL shows 73.2% of `div_val = 2`'s loss (+0.103) occurs in head cluster c0 (width still 256),
+  primarily (~57%) from the factorized-projection optimization tax (`e256 decoupled` loses +0.059, 94.5% in c0).
+
+Report: [`report/report.pdf`](report/report.pdf) (source `report/report.tex`), including all four studies.
 
 ## Repository layout
 
@@ -60,9 +72,9 @@ Report: [`report/report.pdf`](report/report.pdf) (source `report/report.tex`), i
 | `analysis/starter_audit/` | Reproduction of the unmodified starter |
 | `analysis/dev_eval/` | Extended evaluation with all baselines/controls (`--split development` or `final`) |
 | `analysis/final_eval/` | One-shot final-split results |
-| `controlled/` | Study 3: data preparation, Transformer-XL training, pre-registered panel and analysis |
-| `controlled/runs/` | Results of all 47 panel runs and 3 timing pilots |
-| `controlled/README.md` | Study 3 setup, pre-registration, execution record and interpretation |
+| `controlled/` | Studies 3–4: data preparation, Transformer-XL training, pre-registered panels and analyses |
+| `controlled/runs/` | Results of 47 Study 3 runs, 36 Study 4 runs and 3 timing pilots |
+| `controlled/README.md` | Studies 3–4 setup, pre-registrations, execution records and interpretations |
 | `report/` | Report source, figure script and PDF (public build lists names only) |
 
 The notes in `analysis/*/README.md` are in Chinese. They record the assumptions, intermediate results and
@@ -74,7 +86,7 @@ decisions behind each step.
 - The analysis scripts need NumPy and Matplotlib. Tested with Python 3.12.14, numpy 2.5.4 and
   matplotlib 3.11.2 on Windows 11.
 - Building the report needs XeLaTeX (TeX Live 2026) and the Times New Roman font.
-- Study 3 training additionally needs the packages in `controlled/requirements.txt` and a CUDA GPU.
+- Studies 3–4 training additionally needs the packages in `controlled/requirements.txt` and a CUDA GPU.
   The recorded runs used PyTorch 2.9.1 with CUDA 12.8; analysis of the saved results needs only NumPy.
 
 ```sh
@@ -206,7 +218,33 @@ on an RTX 4080 SUPER: A runs took 326–513 s each, B 476–589 s and C 1019–1
 using `--shard 0/2` and `--shard 1/2` completed it in about 3.3 hours. Seeded GPU reruns may differ
 numerically across hardware and software environments.
 
-### 7. Report figure and PDF
+### 7. Study 4: normalization x reordering and embedding dissection (Panels D and E)
+
+Analyze the committed Study 4 results without retraining (seconds):
+
+```sh
+python controlled/analyze_study4.py
+```
+
+This writes `controlled/analysis_study4.json`. Expected results include pooled seed SD = 0.0148,
+Panel D HD2 (Post-LN near-symmetry, z = -1.20) and HD3 (Pre-LN `back` beats `front` by -0.041, z = -4.36)
+passing, HD1 failing, Panel E `e512 tied` worse than `e256 direct` at both `2e7` (85.8 vs 77.0) and `6e7`
+(49.7 vs 44.7), `e512 untied` reversing at `6e7` (45.7 vs 44.7), and 73.2% of `div_val = 2`'s NLL penalty
+falling in head cluster c0. See [`controlled/README.md`](controlled/README.md) Sections 5–6.
+
+To retrain Panels D and E (36 runs), move `D_*.json` and `E_*.json` out of `controlled/runs/` and run:
+
+```sh
+python controlled/run_study4.py --dry
+python controlled/run_study4.py
+python controlled/analyze_study4.py
+```
+
+The dry run should list 36 pending runs (18 in D, 18 in E). On a single RTX 5070 Ti Laptop GPU,
+the 33 `2e7`-token runs took ~362–418 s each and the 3 `6e7`-token runs took ~1123–1242 s each
+(single-worker execution was faster than 2-way sharding on this GPU).
+
+### 8. Report figure and PDF
 
 ```sh
 python report/make_figure.py       # writes report/figure1.pdf (panel b reads development labels)
@@ -218,7 +256,7 @@ cd report && xelatex report.tex && xelatex report.tex
 `nsc-starter/data/` is the course-supplied archive. `provenance.json` describes its sources and SHA-256
 hashes, which `check_starter.py` verifies. Git stores these files byte-exact (see `.gitattributes`). Outcome
 labels are read by evaluation and outcome-analysis scripts. The scorer receives the configuration only.
-Study 3 uses independently trained outcomes and does not use the archive's final-split labels.
+Studies 3 and 4 use independently trained outcomes and do not use the archive's final-split labels.
 
 ## Use of LLMs
 
